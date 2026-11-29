@@ -1,0 +1,5 @@
+build/
+bridge/bin/
+bridge/obj/
+thermal_report.csv
+*.pdb

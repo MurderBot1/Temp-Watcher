@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Tiny helper that hosts OpenHardwareMonitorLib for the C++ program.
+       CMake builds it automatically; NuGet restores the library and its dependencies. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net472</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <AssemblyName>ohm_bridge</AssemblyName>
+    <LangVersion>latest</LangVersion>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Exact version pinned on purpose: this library loads a kernel driver. -->
+    <PackageReference Include="OpenHardwareMonitorLib" Version="[1.0.9513]" />
+  </ItemGroup>
+
+</Project>
