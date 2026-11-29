@@ -1,0 +1,75 @@
+name: Build
+
+# Stage 1 of 3 (Build -> Test -> Release).
+# Builds the app on Windows, Linux and macOS and uploads one packaged binary per OS as an artifact.
+# The "Test" workflow starts when this one finishes.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}   # never cancel a build of main: it feeds the release
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows, os: windows-latest, archive: temp_watcher-windows.zip }
+          - { name: linux,   os: ubuntu-latest,  archive: temp_watcher-linux.tar.gz }
+          - { name: macos,   os: macos-latest,   archive: temp_watcher-macos.tar.gz }
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # The Windows build also publishes the C# bridge that hosts OpenHardwareMonitorLib (restored from NuGet).
+      - name: Set up .NET SDK
+        if: runner.os == 'Windows'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Configure
+        shell: bash
+        run: |
+          EXTRA=""
+          # Windows: build with MinGW-w64 g++ (what the project is developed with), not MSVC.
+          if [ "$RUNNER_OS" = "Windows" ]; then EXTRA="-DCMAKE_CXX_COMPILER=g++"; fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release $EXTRA
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path build/temp_watcher.exe))        { throw "temp_watcher.exe missing" }
+          if (-not (Test-Path build/ohm_bridge/ohm_bridge.exe)) { throw "ohm_bridge (OpenHardwareMonitorLib) missing" }
+          New-Item -ItemType Directory dist | Out-Null
+          Compress-Archive -Path build/temp_watcher.exe, build/ohm_bridge -DestinationPath dist/${{ matrix.archive }}
+
+      - name: Package (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          test -x build/temp_watcher
+          mkdir dist
+          tar -czf dist/${{ matrix.archive }} -C build temp_watcher
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: temp_watcher-${{ matrix.name }}
+          path: dist/${{ matrix.archive }}
+          if-no-files-found: error
+          retention-days: 14

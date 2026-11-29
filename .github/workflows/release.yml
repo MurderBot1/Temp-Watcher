@@ -1,0 +1,79 @@
+name: Release
+
+# Stage 3 of 3 (Build -> Test -> Release).
+# Starts when "Test" finishes. Publishes a GitHub release with the tested binaries - but only when the tested
+# commit was a push to main. Pull requests, other branches and manual runs never release.
+# This workflow never executes the binaries; it only downloads and uploads them.
+
+on:
+  workflow_run:
+    workflows: [Test]
+    types: [completed]
+
+permissions:
+  contents: write   # create the release + tag
+  actions: read     # download artifacts from the Test run
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build info
+        uses: actions/download-artifact@v4
+        with:
+          name: meta
+          path: meta
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Is this a push to main?
+        id: gate
+        run: |
+          # Parse key=value lines without sourcing the file.
+          get() { grep -m1 "^$1=" meta/meta.env | cut -d= -f2-; }
+          EVENT=$(get EVENT); BRANCH=$(get BRANCH); SHA=$(get SHA); BUILD_NUMBER=$(get BUILD_NUMBER)
+          echo "event=$EVENT branch=$BRANCH sha=$SHA build=$BUILD_NUMBER"
+          if [ "$EVENT" = "push" ] && [ "$BRANCH" = "main" ] && echo "$SHA" | grep -Eq '^[0-9a-f]{40}$' \
+             && echo "$BUILD_NUMBER" | grep -Eq '^[0-9]+$'; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+            echo "tag=v0.1.$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "Not a push to main - nothing to release."
+          fi
+
+      - name: Download the tested binaries
+        if: steps.gate.outputs.release == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: tested-*
+          merge-multiple: true
+          path: release
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Create the release
+        if: steps.gate.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.gate.outputs.tag }}
+          SHA: ${{ steps.gate.outputs.sha }}
+        run: |
+          ls -l release
+          [ "$(ls release | wc -l)" -eq 3 ] || { echo "expected 3 binaries (windows, linux, macos)"; exit 1; }
+          (cd release && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists - nothing to do."
+            exit 0
+          fi
+          gh release create "$TAG" release/* \
+            --target "$SHA" \
+            --title "Temp-Watcher $TAG" \
+            --generate-notes

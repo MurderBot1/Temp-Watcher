@@ -1,0 +1,98 @@
+name: Test
+
+# Stage 2 of 3 (Build -> Test -> Release).
+# Starts when "Build" finishes. Downloads the binaries *from that Build run* (not a rebuild) and runs the
+# suite that is built into the executable (`temp_watcher --tests`) on each OS. Binaries that pass are
+# re-uploaded as "tested-*" artifacts, and a small "meta" artifact records which commit/event they came from
+# for the Release workflow.
+
+on:
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read   # needed to download artifacts from another workflow run
+
+jobs:
+  test:
+    name: test (${{ matrix.name }})
+    # Only for runs of this repository: this workflow runs the binary Build produced, so it must not execute
+    # code from a fork's pull request.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows, os: windows-latest, archive: temp_watcher-windows.zip }
+          - { name: linux,   os: ubuntu-latest,  archive: temp_watcher-linux.tar.gz }
+          - { name: macos,   os: macos-latest,   archive: temp_watcher-macos.tar.gz }
+
+    steps:
+      - name: Download the binary built by the triggering Build run
+        uses: actions/download-artifact@v4
+        with:
+          name: temp_watcher-${{ matrix.name }}
+          path: pkg
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Extract (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Expand-Archive pkg/${{ matrix.archive }} -DestinationPath app
+
+      - name: Extract (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir app
+          tar -xzf pkg/${{ matrix.archive }} -C app
+
+      - name: Run the built-in test suite (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./app/temp_watcher.exe --tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run the built-in test suite (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: ./app/temp_watcher --tests
+
+      - name: Keep the tested binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: tested-${{ matrix.name }}
+          path: pkg/${{ matrix.archive }}
+          if-no-files-found: error
+          retention-days: 14
+
+  record:
+    name: record build info
+    needs: test   # only runs if every OS passed
+    runs-on: ubuntu-latest
+    steps:
+      # Release needs the ORIGINAL commit/branch/event. A workflow started by workflow_run reports the default
+      # branch instead, so carry the facts forward explicitly (via env, never interpolated into the script).
+      - name: Write meta
+        env:
+          EVENT: ${{ github.event.workflow_run.event }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          BUILD_NUMBER: ${{ github.event.workflow_run.run_number }}
+        run: |
+          mkdir meta
+          printf 'EVENT=%s\nBRANCH=%s\nSHA=%s\nBUILD_NUMBER=%s\n' "$EVENT" "$BRANCH" "$SHA" "$BUILD_NUMBER" > meta/meta.env
+          cat meta/meta.env
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meta
+          path: meta/meta.env
+          retention-days: 14
